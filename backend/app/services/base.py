@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.filters import apply_resource_filters, paginate_rows
 from app.store import store
 
 
@@ -23,23 +24,24 @@ class BaseModuleService:
         keyword: str | None = None,
         status: str | None = None,
         page: int = 1,
-        size: int = 20,
+        size: int | None = 20,
     ) -> tuple[list[dict[str, Any]], int]:
+        """按共用筛选契约查询台账行。
+
+        匹配语义与收拢前完全一致（业务字段 casefold 子串、keyword 搜首个
+        业务字段、status 精确匹配、未知字段忽略）。``size=None`` 表示
+        监管取件一次返回全部符合条件的记录，不受列表默认 20 条上限影响。
+        """
         rows = list(store.rows(self.MODULE))
-        for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
-                rows = [
-                    row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
-                ]
-        if keyword and self.LIST_FIELDS:
-            field = self.LIST_FIELDS[0]
-            rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
-        if status:
-            rows = [row for row in rows if row.get("status") == status]
+        rows = apply_resource_filters(
+            rows,
+            filters,
+            keyword=keyword,
+            status=status,
+            list_fields=self.LIST_FIELDS,
+        )
         total = len(rows)
-        start = (page - 1) * size
-        return rows[start:start + size], total
+        return paginate_rows(rows, page=page, size=size), total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         return store.find(self.MODULE, entry_id)

@@ -1,13 +1,18 @@
-"""统一资源接口：查询、导出、登记和动作按模块 key 分派到领域服务。"""
+"""统一资源接口：查询、导出、登记和动作按模块 key 分派到领域服务。
+
+列表与监管导出的筛选读取统一走 ``app.filters.read_resource_filter``
+共用契约；CSV 渲染统一走 ``app.regulatory_csv``。两个入口的既有参数
+语义、列表总数与监管文件列定义均保持不变。
+"""
 from __future__ import annotations
 
-import csv
-import io
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
+from app.filters import read_resource_filter
+from app.regulatory_csv import regulatory_csv_response
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
 
@@ -25,20 +30,39 @@ def require_service(module: str):
 def list_entries(
     module: str,
     request: Request,
+    response: Response,
     keyword: str | None = Query(default=None),
     status: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=200),
 ) -> PageResult[dict]:
     service = require_service(module)
-    filters = {
-        key: value.strip()
-        for key, value in request.query_params.items()
-        if key in service.LIST_FIELDS and value.strip()
-    }
+    # 共用读取契约：列表与导出唯一的筛选解析入口。
+    selection = read_resource_filter(
+        request.query_params,
+        service.LIST_FIELDS,
+        keyword=keyword,
+        status=status,
+    )
     items, total = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=page, size=size)
-    return PageResult(items=items, total=total, page=page, size=size)
+        filters=selection.field_filters,
+        keyword=selection.keyword,
+        status=selection.status,
+        page=page,
+        size=size,
+    )
+    # 多实例交替读取时，调用方可凭响应头/响应体核对实际采纳的规则契约。
+    for header, value in selection.headers().items():
+        response.headers[header] = value
+    return PageResult(
+        items=items,
+        total=total,
+        page=page,
+        size=size,
+        filter_contract=selection.contract_id,
+        filter_rule_profile=selection.rule_profile,
+        applied_filters=selection.criteria(),
+    )
 
 
 @router.get("/{module}/export")
@@ -49,27 +73,26 @@ def export_entries(
     status: str | None = Query(default=None),
 ) -> StreamingResponse:
     service = require_service(module)
-    filters = {
-        key: value.strip()
-        for key, value in request.query_params.items()
-        if key in service.LIST_FIELDS and value.strip()
-    }
-    items, _ = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
-    output = io.StringIO()
-    output.write("\ufeff")
-    writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(["id", *service.LIST_FIELDS, "status"])
-    for item in items:
-        values = [item.get("id"), *(item.get(field, "") for field in service.LIST_FIELDS),
-                  item.get("status", "")]
-        writer.writerow([
-            "'" + str(value) if str(value or "").startswith(("=", "+", "-", "@")) else value
-            for value in values
-        ])
-    return StreamingResponse(
-        iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{module}.csv"'},
+    # 与列表完全相同的筛选读取契约；导出不分页，一次取全部匹配记录。
+    selection = read_resource_filter(
+        request.query_params,
+        service.LIST_FIELDS,
+        keyword=keyword,
+        status=status,
+    )
+    items, matched_total = service.list_entries(
+        filters=selection.field_filters,
+        keyword=selection.keyword,
+        status=selection.status,
+        page=1,
+        size=None,
+    )
+    return regulatory_csv_response(
+        module,
+        service.LIST_FIELDS,
+        items,
+        selection=selection,
+        matched_total=matched_total,
     )
 
 

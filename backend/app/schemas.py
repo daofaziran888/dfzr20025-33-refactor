@@ -13,6 +13,10 @@ class PageResult(BaseModel, Generic[T]):
     total: int
     page: int = 1
     size: int = 20
+    # 共用筛选读取契约的核对信息（可选，旧客户端忽略即可）。
+    filter_contract: str | None = None
+    filter_rule_profile: str | None = None
+    applied_filters: dict[str, Any] | None = None
 
 
 class ActionResult(BaseModel):
